@@ -35,4 +35,7 @@ umount "/tmp/system";
 rm -r "/tmp/vendor";
 rm -r "/tmp/system";
 
+# OrangeFox: move files kept in temporary storage after Format Data (background)
+/system/bin/fox_preboot.sh </dev/null >/dev/null 2>&1 &
+
 exit 0;

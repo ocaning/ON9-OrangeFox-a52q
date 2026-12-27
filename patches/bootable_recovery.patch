@@ -1,0 +1,140 @@
+diff --git a/partition.cpp b/partition.cpp
+index ef691b53f..15a6a7d8a 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1308,6 +1308,9 @@ void TWPartition::Setup_Data_Media() {
+ 			Make_Dir("/sdcard", false);
+ 			Symlink_Mount_Point = "/sdcard";
+ 		}
++		if (Setup_Preboot_Storage(false)) {
++			UnMount(true);
++		} else {
+ 		#ifdef OF_FIX_DECRYPTION_ON_DATA_MEDIA
+ 		if (Mount(false) && TWFunc::Path_Exists(Mount_Point + "/media/0")) {
+ 		#else
+@@ -1319,6 +1322,7 @@ void TWPartition::Setup_Data_Media() {
+ 			DataManager::SetValue(TW_INTERNAL_PATH, Mount_Point + "/media/0");
+ 			UnMount(true);
+ 		}
++		}
+ 		DataManager::SetValue("tw_has_internal", 1);
+ 		DataManager::SetValue("tw_has_data_media", 1);
+ 		backup_exclusions.add_absolute_dir("/data/data/com.google.android.music/files");
+@@ -2260,7 +2264,11 @@ bool TWPartition::Wipe_Encryption() {
+ #ifdef TW_INCLUDE_CRYPTO
+ 	if (!UnMount(true))
+ 		return false;
+-	if (Is_Decrypted && !Decrypted_Block_Device.empty()) {
++	// The metadata-encryption dm device ("userdata") stays mapped over the raw partition
++	// even when user (CE) decryption failed and Is_Decrypted is false; formatting the raw
++	// partition then fails with "In use by the system". Remove it whenever it was set up.
++	if (!Decrypted_Block_Device.empty()) {
++		LOGINFO("Removing crypto block device 'userdata' (%s) before format\n", Decrypted_Block_Device.c_str());
+ 		if (delete_crypto_blk_dev((char*)("userdata")) != 0) {
+ 			LOGERR("Error deleting crypto block device, continuing anyway.\n");
+ 		}
+@@ -2283,7 +2291,10 @@ bool TWPartition::Wipe_Encryption() {
+ #ifndef TW_OEM_BUILD
+ 		gui_msg("format_data_msg=You may need to reboot recovery to be able to use /data again.");
+ #endif
+-		if (Is_FBE) {
++		if (Is_FBE && Setup_Preboot_Storage(true)) {
++			PartitionManager.Add_MTP_Storage(MTP_Storage_ID);
++			gui_print_color("warning", "Temporary internal storage is ready for installing a ROM. It is deleted after the ROM boots for the first time, so do not keep other files here.\n");
++		} else if (Is_FBE) {
+ 		    if (DataManager::GetIntValue(FOX_DISABLE_FORCED_ENCRYPTION) != 1) {
+ 			gui_msg(Msg(msg::kWarning, "data_media_fbe_msg=OrangeFox will not recreate /data/media on an FBE device. Please reboot into your rom to create /data/media."));
+ 		    }
+@@ -3416,6 +3427,80 @@ void TWPartition::Find_Actual_Block_Device(void) {
+ 	}
+ }
+ 
++#define FOX_PREBOOT_STORAGE "/data/fox_preboot"
++
++// True when /data has been formatted and the ROM has not booted on it yet. Android has not set up
++// file-based encryption then, and /data/media/0 has to stay empty until it does: vold cannot put an
++// encryption policy on a non-empty directory, and the ROM's first boot fails.
++static bool Fox_Data_Awaits_First_Boot() {
++	return !TWFunc::Path_Exists("/data/unencrypted") && !TWFunc::Path_Exists("/data/misc/vold/user_keys") &&
++	       !TWFunc::Path_Exists("/data/system/packages.xml") && !TWFunc::Path_Exists("/data/system/users");
++}
++
++static void Fox_Make_Media_Dir(const std::string& dir) {
++	if (!TWFunc::Path_Exists(dir))
++		mkdir(dir.c_str(), 0770);
++	chown(dir.c_str(), 1023, 1023); // media_rw
++	chmod(dir.c_str(), 0770);
++	lsetfilecon(dir.c_str(), "u:object_r:media_rw_data_file:s0");
++}
++
++// Use FOX_PREBOOT_STORAGE as internal storage while /data waits for the ROM's first boot.
++// Bind_Now: bind it to /sdcard right away (used right after Format Data).
++bool TWPartition::Setup_Preboot_Storage(bool Bind_Now) {
++	if (Mount_Point != "/data" || Key_Directory.empty())
++		return false;
++	if (DataManager::GetIntValue(FOX_DISABLE_FORCED_ENCRYPTION) == 1)
++		return false;
++	if (!Mount(false) || !Fox_Data_Awaits_First_Boot())
++		return false;
++
++	const std::string media = Mount_Point + "/media";
++	const std::string tmp = FOX_PREBOOT_STORAGE;
++	const std::string user0 = media + "/0";
++	Fox_Make_Media_Dir(tmp);
++
++	// Anything already in /data/media/0 (for example from an older build) would stop the ROM
++	// from booting, so move it into the temporary storage and remove the empty directory.
++	if (TWFunc::Path_Exists(user0)) {
++		DIR* d = opendir(user0.c_str());
++		if (d) {
++			struct dirent* de;
++			while ((de = readdir(d)) != NULL) {
++				std::string name = de->d_name;
++				if (name == "." || name == "..")
++					continue;
++				std::string dst = tmp + "/" + name;
++				if (TWFunc::Path_Exists(dst))
++					dst += ".from_media_0";
++				if (rename((user0 + "/" + name).c_str(), dst.c_str()) != 0)
++					LOGINFO("fox_preboot: could not move %s/%s (%s)\n", user0.c_str(), name.c_str(), strerror(errno));
++			}
++			closedir(d);
++		}
++		if (rmdir(user0.c_str()) != 0)
++			LOGINFO("fox_preboot: could not remove %s (%s)\n", user0.c_str(), strerror(errno));
++	}
++
++	Storage_Path = tmp;
++	Symlink_Path = tmp;
++	DataManager::SetValue(TW_INTERNAL_PATH, tmp);
++	Has_Data_Media = true;
++	Is_Storage = true;
++	if (Bind_Now) {
++		Is_FBE = false;
++		DataManager::SetValue(TW_IS_FBE, 0);
++		if (Symlink_Mount_Point.empty())
++			Symlink_Mount_Point = "/sdcard";
++		Make_Dir(Symlink_Mount_Point, false);
++		umount2(Symlink_Mount_Point.c_str(), MNT_DETACH);
++		if (!Bind_Mount(false))
++			LOGINFO("fox_preboot: could not bind %s to %s\n", tmp.c_str(), Symlink_Mount_Point.c_str());
++	}
++	LOGINFO("fox_preboot: using %s as temporary internal storage until the ROM boots\n", tmp.c_str());
++	return true;
++}
++
+ void TWPartition::Recreate_Media_Folder(void) {
+ 	string Command;
+ 	string Media_Path = Mount_Point + "/media";
+diff --git a/partitions.hpp b/partitions.hpp
+index ea1f80b03..30d0a134d 100644
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -165,6 +165,7 @@ public:
+ 	bool Wipe_Encryption();                                                   // Ignores wipe commands for /data/media devices and formats the original block device
+ 	void Check_FS_Type();                                                     // Checks the fs type using blkid, does not do anything on MTD / yaffs2 because this crashes on some devices
+ 	bool Update_Size(bool Display_Error);                                     // Updates size information
++	bool Setup_Preboot_Storage(bool Bind_Now);                              // Temporary internal storage until the ROM first boots on a freshly formatted FBE /data
+ 	void Recreate_Media_Folder();                                             // Recreates the /data/media folder
+ 
+ 	bool Flash_Image(PartitionSettings *part_settings);                       // Flashes an image to the partition
