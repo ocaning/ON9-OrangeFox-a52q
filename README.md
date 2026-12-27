@@ -114,4 +114,4 @@ OrangeFox and TWRP are licensed under the GNU General Public License, version 3 
 
 Most other files in the device tree are under the Apache License 2.0. The text is in [LICENSES/Apache-2.0.txt](LICENSES/Apache-2.0.txt). Files with their own license notice keep it.
 
-The kernel is licensed under the GNU General Public License, version 2 only. The libraries in `recovery/root/vendor` belong to Samsung and Qualcomm.
+The kernel is licensed under the GNU General Public License, version 2 only. The text is in [LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt). The libraries in `recovery/root/vendor` belong to Samsung and Qualcomm.
