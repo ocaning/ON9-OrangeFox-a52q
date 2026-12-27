@@ -1,0 +1,40 @@
+diff --git a/KeystoreInfo.cpp b/KeystoreInfo.cpp
+index a74a713..c92c059 100755
+--- a/KeystoreInfo.cpp
++++ b/KeystoreInfo.cpp
+@@ -45,14 +45,21 @@ std::string KeystoreInfo::uint2hex(int64_t num) {
+ }
+ 
+ std::string KeystoreInfo::getHandle(const userid_t user_id) {
++	static const char* kLockSettingsDb = "/data/system/locksettings.db";
+ 	int rc = 0;
+-	sqlite3 *db;
+-	sqlite3_stmt *stmt;
+-	char *err_msg = 0;
++	sqlite3 *db = nullptr;
++	sqlite3_stmt *stmt = nullptr;
+ 
+-	rc = sqlite3_open("/data/system/locksettings.db", &db);
+-	if (rc) {
++	// Never create locksettings.db: plain sqlite3_open() creates a missing file, and an
++	// empty root-owned locksettings.db makes system_server crash-loop on the next boot.
++	if (access(kLockSettingsDb, F_OK) != 0) {
++		fprintf(stderr, "%s not present, no sp-handle\n", kLockSettingsDb);
++		return "";
++	}
++	rc = sqlite3_open_v2(kLockSettingsDb, &db, SQLITE_OPEN_READWRITE, NULL);
++	if (rc != SQLITE_OK) {
+ 		fprintf(stderr, "Can't open database: %s\n", sqlite3_errmsg(db));
++		sqlite3_close(db);
+ 		return "";
+ 	}
+ 	std::string sql = "SELECT * FROM locksettings WHERE name = 'sp-handle' AND user = " + std::to_string(user_id);
+@@ -67,6 +74,8 @@ std::string KeystoreInfo::getHandle(const userid_t user_id) {
+ 	}
+ 	if (rc != SQLITE_DONE) {
+ 		fprintf(stderr, "error: %s\n", sqlite3_errmsg(db));
++		sqlite3_finalize(stmt);
++		sqlite3_close(db);
+ 		return "";
+ 	}
+ 	sqlite3_finalize(stmt);
